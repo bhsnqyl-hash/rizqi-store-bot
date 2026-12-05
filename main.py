@@ -41,7 +41,7 @@ def merchant_shop(user_id):
 
 def is_owner(shop, user_id):
     return bool(shop and shop["owner_id"] == user_id)
-
+await update.message.reply_text("ليس لديك متجر مرتبط بهذا الحساب. إنشاء المتاجر متاح بالدعوة فقط.")
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     payload = context.args[0] if context.args else ""
     if payload.startswith("shop_") and payload[5:].isdigit():
