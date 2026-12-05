@@ -15,7 +15,14 @@ logging.basicConfig(
 log = logging.getLogger("rizqi")
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-ADMIN_IDS = {int(x) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+AUTHORIZED_MERCHANT_IDS = {
+    int(x.strip())
+    for x in os.getenv("AUTHORIZED_MERCHANT_IDS", "").split(",")
+    if x.strip().isdigit()
+}
+
+def is_authorized_merchant(user_id):
+    return user_id in AUTHORIZED_MERCHANT_IDS
 
 SHOP_NAME, SHOP_DESC = range(2)
 PROD_NAME, PROD_PRICE, PROD_DESC, PROD_PHOTO, PROD_STOCK = range(2, 7)
