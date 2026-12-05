@@ -54,13 +54,24 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     await update.message.reply_text(text)
 
+
 async def register(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_authorized_merchant(update.effective_user.id):
+        await update.message.reply_text(
+            "عذراً، إنشاء المتاجر متاح فقط للأشخاص المصرّح لهم من إدارة رزقي."
+        )
+        return ConversationHandler.END
+
     existing = merchant_shop(update.effective_user.id)
     if existing:
-        await update.message.reply_text(f"لديك متجر مسجل بالفعل: {existing['name']}\nاستخدم /panel")
+        await update.message.reply_text(
+            f"لديك متجر مسجل بالفعل: {existing['name']}\nاستخدم /panel"
+        )
         return ConversationHandler.END
+
     await update.message.reply_text("لننشئ متجرك في رزقي.\nأرسل اسم المتجر:")
     return SHOP_NAME
+
 
 async def shop_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = update.message.text.strip()[:80]
