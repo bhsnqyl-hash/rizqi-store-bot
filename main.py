@@ -347,8 +347,9 @@ def main():
     if not TOKEN:
         raise RuntimeError("ضع TELEGRAM_BOT_TOKEN في متغيرات البيئة.")
     init_db()
-    app = Application.builder().token(TOKEN).build()
-    register_conv = ConversationHandler(
+  app = Application.builder().token(TOKEN).build()
+app.add_handler(CommandHandler("myid", myid))
+register_conv = ConversationHandler(
         entry_points=[CommandHandler("register", register)],
         states={
             SHOP_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, shop_name)],
