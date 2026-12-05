@@ -82,20 +82,36 @@ async def shop_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("أرسل وصفاً مختصراً للمتجر (أو اكتب - لتخطي الوصف):")
     return SHOP_DESC
 
+
 async def shop_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_authorized_merchant(update.effective_user.id):
+        context.user_data.pop("new_shop_name", None)
+        await update.message.reply_text(
+            "عذراً، إنشاء المتاجر متاح فقط للأشخاص المصرّح لهم من إدارة رزقي."
+        )
+        return ConversationHandler.END
+
     desc = "" if update.message.text.strip() == "-" else update.message.text.strip()[:500]
+    shop_name = context.user_data.pop("new_shop_name", None)
+
+    if not shop_name:
+        await update.message.reply_text("انتهت جلسة التسجيل. ابدأ من جديد إذا كان لديك تصريح.")
+        return ConversationHandler.END
+
     with db_conn() as con:
         cur = con.execute(
             "INSERT INTO shops(owner_id,name,description) VALUES(?,?,?)",
-            (update.effective_user.id, context.user_data.pop("new_shop_name"), desc)
+            (update.effective_user.id, shop_name, desc)
         )
         shop_id = cur.lastrowid
+
     await update.message.reply_text(
         f"تم إنشاء متجرك بنجاح ✅\nرقم المتجر: {shop_id}\n"
         f"رابط المتجر:\nhttps://t.me/{context.bot.username}?start=shop_{shop_id}\n\n"
         "استخدم /panel لإدارة المنتجات والطلبات."
     )
     return ConversationHandler.END
+
 
 async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shop = merchant_shop(update.effective_user.id)
