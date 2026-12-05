@@ -20,9 +20,9 @@ from telegram.ext import (
 from db import init_db, db_conn
 
 
-# =========================
+# ==========================================
 # الإعدادات
-# =========================
+# ==========================================
 
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -39,15 +39,13 @@ ADMIN_ID = int(ADMIN_ID_TEXT) if ADMIN_ID_TEXT.isdigit() else None
 PERMANENT_EXPIRY = "9999-12-31T23:59:59+00:00"
 
 SHOP_NAME, SHOP_DESC = range(2)
-
 PROD_NAME, PROD_PRICE, PROD_DESC, PROD_PHOTO, PROD_STOCK = range(2, 7)
+CHECKOUT_QUANTITY, CHECKOUT_CUSTOMER, CHECKOUT_PHONE, CHECKOUT_ADDRESS = range(7, 11)
 
-CHECKOUT_NAME, CHECKOUT_PHONE, CHECKOUT_ADDRESS = range(7, 10)
 
-
-# =========================
-# أدوات عامة
-# =========================
+# ==========================================
+# الأدوات العامة
+# ==========================================
 
 def now_utc():
     return datetime.now(timezone.utc)
@@ -55,13 +53,6 @@ def now_utc():
 
 def iso_utc(value):
     return value.astimezone(timezone.utc).isoformat()
-
-
-def parse_expiry(value):
-    try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def money(value):
@@ -72,50 +63,38 @@ def is_admin(user_id):
     return ADMIN_ID is not None and user_id == ADMIN_ID
 
 
-def admin_required(update):
-    return is_admin(update.effective_user.id)
-
-
 def has_active_subscription(user_id):
+    current_time = iso_utc(now_utc())
+
     with db_conn() as con:
         row = con.execute(
             """
-            SELECT expires_at
+            SELECT id
             FROM merchant_subscriptions
-            WHERE owner_id=? AND status='active'
+            WHERE owner_id=?
+              AND status='active'
+              AND expires_at > ?
             ORDER BY id DESC
             LIMIT 1
             """,
-            (user_id,),
+            (user_id, current_time),
         ).fetchone()
 
-    if not row:
-        return False
-
-    expiry = parse_expiry(row["expires_at"])
-
-    if not expiry:
-        return False
-
-    return expiry > now_utc()
+    return row is not None
 
 
-def subscription_info(user_id):
+def merchant_shop(user_id):
     with db_conn() as con:
         return con.execute(
             """
             SELECT *
-            FROM merchant_subscriptions
-            WHERE owner_id=? AND status='active'
+            FROM shops
+            WHERE owner_id=? AND active=1
             ORDER BY id DESC
             LIMIT 1
             """,
             (user_id,),
         ).fetchone()
-
-
-def is_authorized_merchant(user_id):
-    return has_active_subscription(user_id)
 
 
 def get_shop(shop_id):
@@ -126,38 +105,21 @@ def get_shop(shop_id):
         ).fetchone()
 
 
-def merchant_shop(user_id):
-    with db_conn() as con:
-        return con.execute(
-            """
-            SELECT *
-            FROM shops
-            WHERE owner_id=? AND active=1
-            ORDER BY id
-            LIMIT 1
-            """,
-            (user_id,),
-        ).fetchone()
-
-
-def is_owner(shop, user_id):
-    return bool(shop and shop["owner_id"] == user_id)
-
-
 async def subscription_required(update):
     if has_active_subscription(update.effective_user.id):
         return True
 
     await update.effective_message.reply_text(
         "اشتراكك غير فعال أو انتهت مدته.\n"
+        "متجرك يبقى ظاهراً للزبائن، لكن إدارة المتجر متوقفة.\n"
         "يرجى التواصل مع إدارة رزقي لتجديد الاشتراك."
     )
     return False
 
 
-# =========================
-# أمر معرفة رقم الحساب
-# =========================
+# ==========================================
+# رقم حساب تيليجرام
+# ==========================================
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
@@ -165,9 +127,9 @@ async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
-# =========================
-# نظام أكواد الاشتراك
-# =========================
+# ==========================================
+# نظام الاشتراكات والأكواد
+# ==========================================
 
 def generate_code():
     alphabet = string.ascii_uppercase + string.digits
@@ -177,8 +139,10 @@ def generate_code():
 
 
 async def newcode(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not admin_required(update):
-        await update.message.reply_text("هذا الأمر مخصص لإدارة رزقي فقط.")
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text(
+            "هذا الأمر مخصص لإدارة رزقي فقط."
+        )
         return
 
     keyboard = [
@@ -219,31 +183,39 @@ async def create_subscription_code(
 
     duration = q.data.split(":")[-1]
 
-    if duration not in ("30", "60", "permanent"):
+    duration_map = {
+        "30": 30,
+        "60": 60,
+        "permanent": 0,
+    }
+
+    if duration not in duration_map:
         await q.message.reply_text("مدة الاشتراك غير صحيحة.")
         return
 
+    duration_days = duration_map[duration]
     code = generate_code()
 
     with db_conn() as con:
         con.execute(
             """
-            INSERT INTO subscription_codes(code)
-            VALUES(?)
+            INSERT INTO subscription_codes
+            (code, duration_days)
+            VALUES (?, ?)
             """,
-            (code,),
+            (code, duration_days),
         )
 
-    if duration == "permanent":
-        duration_text = "دائم"
-    else:
-        duration_text = f"{duration} يوماً"
+    duration_text = (
+        "دائم"
+        if duration_days == 0
+        else f"{duration_days} يوماً"
+    )
 
     await q.message.reply_text(
         "تم إصدار كود اشتراك جديد بنجاح ✅\n\n"
         f"الكود:\n`{code}`\n\n"
-        f"المدة المختارة: {duration_text}\n\n"
-        "أرسل هذا الكود للتاجر ليستخدمه في تفعيل اشتراكه.\n"
+        f"المدة: {duration_text}\n\n"
         "الكود صالح للاستخدام مرة واحدة فقط.",
         parse_mode="Markdown",
     )
@@ -254,26 +226,38 @@ async def activate(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not context.args:
         await update.message.reply_text(
-            "لتفعيل اشتراكك أرسل الأمر بهذا الشكل:\n"
+            "طريقة التفعيل:\n"
             "/activate RIZQI-XXXXXXXXXXXX"
         )
         return
 
     code = context.args[0].strip().upper()
-
-    if not has_active_subscription(user_id):
-        pass
-    else:
-        await update.message.reply_text(
-            "لديك اشتراك فعال بالفعل.\n"
-            "لا يمكن استخدام كود آخر قبل انتهاء اشتراكك الحالي."
-        )
-        return
+    current_time = iso_utc(now_utc())
 
     with db_conn() as con:
+        # منع وجود اشتراك فعال آخر
+        existing = con.execute(
+            """
+            SELECT id
+            FROM merchant_subscriptions
+            WHERE owner_id=?
+              AND status='active'
+              AND expires_at > ?
+            LIMIT 1
+            """,
+            (user_id, current_time),
+        ).fetchone()
+
+        if existing:
+            await update.message.reply_text(
+                "لديك اشتراك فعال بالفعل.\n"
+                "لا يمكن تفعيل كود آخر قبل انتهاء اشتراكك الحالي."
+            )
+            return
+
         code_row = con.execute(
             """
-            SELECT code, used_by
+            SELECT code, used_by, duration_days
             FROM subscription_codes
             WHERE code=?
             """,
@@ -288,35 +272,26 @@ async def activate(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if code_row["used_by"] is not None:
             await update.message.reply_text(
-                "هذا الكود مستخدم مسبقاً ولا يمكن استخدامه مرة أخرى."
+                "هذا الكود مستخدم مسبقاً."
             )
             return
 
-        # تحديد مدة الاشتراك من بيانات الكود التي يحفظها المدير
-        # يتم تحديد المدة من خلال جدول إضافي عند إصدار الكود.
-        duration_row = con.execute(
-            """
-            SELECT duration_days
-            FROM subscription_codes
-            WHERE code=?
-            """,
-            (code,),
-        ).fetchone()
+        days = code_row["duration_days"]
 
-        if not duration_row or duration_row["duration_days"] is None:
+        if days is None:
             await update.message.reply_text(
-                "تعذر تحديد مدة هذا الكود. يرجى التواصل مع الإدارة."
+                "تعذر تحديد مدة الكود. تواصل مع الإدارة."
             )
             return
-
-        days = duration_row["duration_days"]
 
         if days == 0:
             expiry_text = PERMANENT_EXPIRY
         else:
-            expiry_text = iso_utc(now_utc() + timedelta(days=days))
+            expiry_text = iso_utc(
+                now_utc() + timedelta(days=days)
+            )
 
-        # التحديث المشروط يمنع استخدام الكود أكثر من مرة.
+        # تحديث مشروط حتى لا يستخدم الكود أكثر من حساب
         cur = con.execute(
             """
             UPDATE subscription_codes
@@ -336,7 +311,7 @@ async def activate(update: Update, context: ContextTypes.DEFAULT_TYPE):
             """
             INSERT INTO merchant_subscriptions
             (owner_id, code, expires_at, status)
-            VALUES(?,?,?,'active')
+            VALUES (?, ?, ?, 'active')
             """,
             (user_id, code, expiry_text),
         )
@@ -350,20 +325,19 @@ async def activate(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     await update.message.reply_text(
-        message
-        + "\n\nيمكنك الآن إنشاء متجرك باستخدام الأمر /register."
+        message + "\n\nيمكنك الآن إنشاء متجرك باستخدام /register."
     )
 
 
 async def codes(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not admin_required(update):
-        await update.message.reply_text("هذا الأمر مخصص لإدارة رزقي فقط.")
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("غير مصرح لك.")
         return
 
     with db_conn() as con:
         rows = con.execute(
             """
-            SELECT code, used_by, used_at
+            SELECT code, duration_days, used_by, created_at
             FROM subscription_codes
             ORDER BY created_at DESC
             LIMIT 50
@@ -374,72 +348,85 @@ async def codes(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("لا توجد أكواد حتى الآن.")
         return
 
-    lines = ["📋 أكواد الاشتراك:\n"]
+    lines = ["📋 آخر 50 كود اشتراك:\n"]
 
     for row in rows:
-        if row["used_by"] is None:
-            status = "غير مستخدم"
-        else:
-            status = f"مستخدم بواسطة: {row['used_by']}"
+        duration = (
+            "دائم"
+            if row["duration_days"] == 0
+            else f"{row['duration_days']} يوم"
+        )
 
-        lines.append(f"{row['code']} — {status}")
+        status = (
+            "غير مستخدم"
+            if row["used_by"] is None
+            else f"مستخدم بواسطة {row['used_by']}"
+        )
+
+        lines.append(
+            f"الكود: {row['code']}\n"
+            f"المدة: {duration}\n"
+            f"الحالة: {status}\n"
+        )
 
     await update.message.reply_text("\n".join(lines))
 
 
 async def merchants(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not admin_required(update):
-        await update.message.reply_text("هذا الأمر مخصص لإدارة رزقي فقط.")
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("غير مصرح لك.")
         return
 
     with db_conn() as con:
         rows = con.execute(
             """
             SELECT
-                s.owner_id,
-                s.name,
-                s.id AS shop_id,
+                ms.owner_id,
                 ms.expires_at,
-                ms.status
-            FROM shops s
-            LEFT JOIN merchant_subscriptions ms
-                ON ms.id = (
-                    SELECT MAX(id)
-                    FROM merchant_subscriptions
-                    WHERE owner_id=s.owner_id
-                )
-            ORDER BY s.id DESC
-        """
+                ms.status,
+                s.name AS shop_name,
+                s.id AS shop_id
+            FROM merchant_subscriptions ms
+            LEFT JOIN shops s ON s.owner_id=ms.owner_id
+            WHERE ms.id = (
+                SELECT MAX(m2.id)
+                FROM merchant_subscriptions m2
+                WHERE m2.owner_id=ms.owner_id
+            )
+            ORDER BY ms.id DESC
+            LIMIT 100
+            """
         ).fetchall()
 
     if not rows:
-        await update.message.reply_text("لا يوجد تجار مسجلون حتى الآن.")
+        await update.message.reply_text("لا توجد اشتراكات حتى الآن.")
         return
 
-    lines = ["👥 التجار المسجلون:\n"]
+    lines = ["👥 التجار والاشتراكات:\n"]
 
     for row in rows:
-        active = has_active_subscription(row["owner_id"])
+        active = (
+            row["status"] == "active"
+            and row["expires_at"] > iso_utc(now_utc())
+        )
 
-        if active:
-            expiry = row["expires_at"] or "غير معروف"
-            status = f"فعال — ينتهي: {expiry}"
-        else:
-            status = "منتهي أو ملغى"
+        status = "فعال" if active else "منتهي أو ملغى"
+        shop_name = row["shop_name"] or "لم ينشئ متجراً"
 
         lines.append(
-            f"المتجر: {row['name']}\n"
-            f"رقم المتجر: {row['shop_id']}\n"
-            f"رقم التاجر: {row['owner_id']}\n"
-            f"الاشتراك: {status}\n"
+            f"التاجر: {row['owner_id']}\n"
+            f"المتجر: {shop_name}\n"
+            f"رقم المتجر: {row['shop_id'] or '-'}\n"
+            f"الحالة: {status}\n"
+            f"الانتهاء: {row['expires_at']}\n"
         )
 
     await update.message.reply_text("\n".join(lines))
 
 
 async def revoke(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not admin_required(update):
-        await update.message.reply_text("هذا الأمر مخصص لإدارة رزقي فقط.")
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("غير مصرح لك.")
         return
 
     if not context.args or not context.args[0].isdigit():
@@ -462,44 +449,112 @@ async def revoke(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if cur.rowcount:
         await update.message.reply_text(
-            f"تم إلغاء اشتراك الحساب {owner_id} بنجاح.\n"
-            "المتجر وبياناته لم يتم حذفها."
+            f"تم إلغاء اشتراك الحساب {owner_id}.\n"
+            "لم يتم حذف المتجر أو المنتجات أو الطلبات."
         )
 
         try:
             await context.bot.send_message(
                 owner_id,
                 "تم إلغاء اشتراك متجرك من إدارة رزقي.\n"
-                "سيبقى متجرك ظاهراً للزبائن، لكن لن تتمكن من إدارته "
-                "حتى تجديد الاشتراك."
+                "سيبقى المتجر ظاهراً للزبائن، لكن إدارة المتجر متوقفة."
             )
         except Exception:
-            log.exception("Could not notify revoked merchant")
+            log.exception("Could not notify merchant")
+
     else:
         await update.message.reply_text(
-            "لم يتم العثور على اشتراك فعال لهذا الحساب."
+            "لا يوجد اشتراك فعال لهذا الحساب."
         )
 
 
-# =========================
-# المتاجر
-# =========================
+# ==========================================
+# بداية البوت وعرض المتاجر
+# ==========================================
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     payload = context.args[0] if context.args else ""
 
     if payload.startswith("shop_") and payload[5:].isdigit():
-        return await show_shop(update, int(payload[5:]))
+        await show_shop(update, int(payload[5:]))
+        return
 
-    text = (
+    await update.message.reply_text(
         "أهلاً بك في رزقي 🛍️\n\n"
         "منصة لإدارة المتاجر والطلبات عبر تيليجرام.\n\n"
-        "إنشاء المتاجر متاح عبر أكواد الاشتراك من إدارة رزقي.\n"
-        "إذا كنت زبوناً، افتح رابط المتجر الذي أرسله لك صاحبه."
+        "إذا كنت زبوناً، افتح رابط المتجر الذي أرسله لك صاحبه.\n"
+        "إذا كنت تاجراً، فعّل اشتراكك باستخدام /activate."
     )
 
-    await update.message.reply_text(text)
 
+async def show_shop(update: Update, shop_id: int):
+    shop = get_shop(shop_id)
+    message = update.effective_message
+
+    if not shop:
+        await message.reply_text("هذا المتجر غير متاح حالياً.")
+        return
+
+    with db_conn() as con:
+        products = con.execute(
+            """
+            SELECT id, name, description, price,
+                   photo_file_id, stock
+            FROM products
+            WHERE shop_id=? AND active=1
+            ORDER BY id DESC
+            """,
+            (shop_id,),
+        ).fetchall()
+
+    await message.reply_text(
+        f"🛍️ {shop['name']}\n"
+        f"{shop['description'] or 'مرحباً بكم في متجرنا'}"
+    )
+
+    if not products:
+        await message.reply_text("لا توجد منتجات معروضة حالياً.")
+        return
+
+    for p in products:
+        stock_text = (
+            f"المخزون: {p['stock']}"
+            if p["stock"] > 0
+            else "المتوفر حسب تأكيد المتجر"
+        )
+
+        caption = (
+            f"{p['name']}\n"
+            f"{p['description'] or ''}\n"
+            f"السعر: {money(p['price'])}\n"
+            f"{stock_text}"
+        )
+
+        keyboard = InlineKeyboardMarkup(
+            [[
+                InlineKeyboardButton(
+                    "🛒 اطلب هذا المنتج",
+                    callback_data=f"buy:{p['id']}",
+                )
+            ]]
+        )
+
+        if p["photo_file_id"]:
+            await message.reply_photo(
+                p["photo_file_id"],
+                caption=caption[:1024],
+                reply_markup=keyboard,
+            )
+        else:
+            await message.reply_text(
+                caption,
+                reply_markup=keyboard,
+            )
+
+
+# ==========================================
+# إنشاء المتجر
+# ==========================================
 
 async def register(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await subscription_required(update):
@@ -514,10 +569,7 @@ async def register(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return ConversationHandler.END
 
-    await update.message.reply_text(
-        "لننشئ متجرك في رزقي.\nأرسل اسم المتجر:"
-    )
-
+    await update.message.reply_text("أرسل اسم المتجر:")
     return SHOP_NAME
 
 
@@ -528,15 +580,13 @@ async def shop_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     name = update.message.text.strip()[:80]
 
     if len(name) < 2:
-        await update.message.reply_text(
-            "الاسم قصير. أرسل اسم المتجر مرة أخرى:"
-        )
+        await update.message.reply_text("الاسم قصير. أرسل اسماً آخر:")
         return SHOP_NAME
 
     context.user_data["new_shop_name"] = name
 
     await update.message.reply_text(
-        "أرسل وصفاً مختصراً للمتجر (أو اكتب - لتخطي الوصف):"
+        "أرسل وصف المتجر أو اكتب - لتخطي الوصف:"
     )
 
     return SHOP_DESC
@@ -547,17 +597,17 @@ async def shop_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data.pop("new_shop_name", None)
         return ConversationHandler.END
 
-    desc = (
+    description = (
         ""
         if update.message.text.strip() == "-"
         else update.message.text.strip()[:500]
     )
 
-    shop_name = context.user_data.pop("new_shop_name", None)
+    name = context.user_data.pop("new_shop_name", None)
 
-    if not shop_name:
+    if not name:
         await update.message.reply_text(
-            "انتهت جلسة التسجيل. ابدأ من جديد."
+            "انتهت جلسة التسجيل. ابدأ من جديد باستخدام /register."
         )
         return ConversationHandler.END
 
@@ -568,35 +618,33 @@ async def shop_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ).fetchone()
 
         if existing:
-            await update.message.reply_text(
-                "لديك متجر مسجل بالفعل."
-            )
+            await update.message.reply_text("لديك متجر مسجل بالفعل.")
             return ConversationHandler.END
 
         cur = con.execute(
             """
-            INSERT INTO shops(owner_id,name,description)
-            VALUES(?,?,?)
+            INSERT INTO shops(owner_id, name, description)
+            VALUES (?, ?, ?)
             """,
-            (update.effective_user.id, shop_name, desc),
+            (update.effective_user.id, name, description),
         )
 
         shop_id = cur.lastrowid
 
     await update.message.reply_text(
-        f"تم إنشاء متجرك بنجاح ✅\n"
+        "تم إنشاء متجرك بنجاح ✅\n\n"
         f"رقم المتجر: {shop_id}\n"
         f"رابط المتجر:\n"
         f"https://t.me/{context.bot.username}?start=shop_{shop_id}\n\n"
-        "استخدم /panel لإدارة المنتجات والطلبات."
+        "استخدم /panel لإدارة المتجر."
     )
 
     return ConversationHandler.END
 
 
-# =========================
-# لوحة التاجر
-# =========================
+# ==========================================
+# لوحة تحكم التاجر
+# ==========================================
 
 async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await subscription_required(update):
@@ -606,8 +654,7 @@ async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not shop:
         await update.message.reply_text(
-            "ليس لديك متجر مرتبط بهذا الحساب.\n"
-            "استخدم /register لإنشاء متجرك."
+            "ليس لديك متجر بعد.\nاستخدم /register لإنشائه."
         )
         return
 
@@ -649,8 +696,7 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not has_active_subscription(q.from_user.id):
         await q.message.reply_text(
             "اشتراكك غير فعال.\n"
-            "المتجر يبقى ظاهراً للزبائن، لكن إدارة المتجر متوقفة "
-            "حتى تجديد الاشتراك."
+            "المتجر يبقى ظاهراً للزبائن، لكن إدارته متوقفة."
         )
         return ConversationHandler.END
 
@@ -664,16 +710,14 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if action == "add":
         context.user_data["shop_id"] = shop["id"]
-
         await q.message.reply_text("أرسل اسم المنتج:")
-
         return PROD_NAME
 
     if action == "products":
         with db_conn() as con:
             rows = con.execute(
                 """
-                SELECT id,name,price,stock,active
+                SELECT id, name, price, stock, active
                 FROM products
                 WHERE shop_id=?
                 ORDER BY id DESC
@@ -691,7 +735,6 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"{'متاح' if r['active'] else 'مخفي'}"
                 for r in rows
             ]
-
             await q.message.reply_text("\n".join(lines))
 
         return ConversationHandler.END
@@ -700,7 +743,8 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
         with db_conn() as con:
             rows = con.execute(
                 """
-                SELECT id,customer_name,phone,total,status,created_at
+                SELECT id, customer_name, phone,
+                       total, status, created_at
                 FROM orders
                 WHERE shop_id=?
                 ORDER BY id DESC
@@ -713,7 +757,7 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await q.message.reply_text("لا توجد طلبات حتى الآن.")
         else:
             for r in rows:
-                kb = InlineKeyboardMarkup(
+                keyboard = InlineKeyboardMarkup(
                     [[
                         InlineKeyboardButton(
                             "قبول",
@@ -732,11 +776,12 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
                 await q.message.reply_text(
                     f"طلب #{r['id']}\n"
-                    f"{r['customer_name']} — {r['phone']}\n"
+                    f"الزبون: {r['customer_name']}\n"
+                    f"الهاتف: {r['phone']}\n"
                     f"الإجمالي: {money(r['total'])}\n"
                     f"الحالة: {r['status']}\n"
                     f"{r['created_at']}",
-                    reply_markup=kb,
+                    reply_markup=keyboard,
                 )
 
         return ConversationHandler.END
@@ -750,18 +795,30 @@ async def panel_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
-# =========================
+# ==========================================
 # إضافة المنتجات
-# =========================
+# ==========================================
 
 async def product_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await subscription_required(update):
         return ConversationHandler.END
 
-    context.user_data["prod_name"] = update.message.text.strip()[:100]
+    shop = merchant_shop(update.effective_user.id)
+
+    if not shop or shop["id"] != context.user_data.get("shop_id"):
+        await update.message.reply_text("تعذر تحديد متجرك. أعد فتح لوحة التحكم.")
+        return ConversationHandler.END
+
+    name = update.message.text.strip()[:100]
+
+    if len(name) < 2:
+        await update.message.reply_text("اسم المنتج قصير. أرسل اسماً آخر:")
+        return PROD_NAME
+
+    context.user_data["prod_name"] = name
 
     await update.message.reply_text(
-        "أرسل سعر المنتج بالأرقام فقط (مثال: 15000):"
+        "أرسل سعر المنتج بالأرقام فقط، مثال: 15000"
     )
 
     return PROD_PRICE
@@ -774,7 +831,7 @@ async def product_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         price = Decimal(update.message.text.replace(",", "").strip())
 
-        if price <= 0 or price > Decimal("1000000000"):
+        if not price.is_finite() or price <= 0 or price > Decimal("1000000000"):
             raise InvalidOperation
 
     except (InvalidOperation, ValueError):
@@ -803,7 +860,7 @@ async def product_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
     await update.message.reply_text(
-        "أرسل صورة المنتج الآن، أو اكتب - بدون صورة:"
+        "أرسل صورة المنتج أو اكتب - بدون صورة:"
     )
 
     return PROD_PHOTO
@@ -828,7 +885,7 @@ async def product_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["prod_photo"] = photo_id
 
     await update.message.reply_text(
-        "كمية المخزون؟ أرسل رقماً صحيحاً (0 إذا غير محدد):"
+        "كمية المخزون؟ أرسل رقماً صحيحاً. اكتب 0 إذا غير محدد:"
     )
 
     return PROD_STOCK
@@ -846,41 +903,45 @@ async def product_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     except ValueError:
         await update.message.reply_text(
-            "أرسل كمية صحيحة، مثل 10:"
+            "أرسل كمية صحيحة مثل 10:"
         )
         return PROD_STOCK
 
-    d = context.user_data
+    data = context.user_data
+    shop = merchant_shop(update.effective_user.id)
 
-    if not merchant_shop(update.effective_user.id):
-        await update.message.reply_text("لا يوجد متجر مرتبط بحسابك.")
+    # التأكد من أن المتجر يخص المستخدم نفسه
+    if not shop or shop["id"] != data.get("shop_id"):
+        await update.message.reply_text(
+            "تعذر تحديد ملكية المتجر. أعد فتح لوحة التحكم."
+        )
         return ConversationHandler.END
 
     with db_conn() as con:
         con.execute(
             """
             INSERT INTO products
-            (shop_id,name,description,price,photo_file_id,stock)
-            VALUES(?,?,?,?,?,?)
+            (shop_id, name, description, price, photo_file_id, stock)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
-                d["shop_id"],
-                d["prod_name"],
-                d["prod_desc"],
-                d["prod_price"],
-                d["prod_photo"],
+                shop["id"],
+                data["prod_name"],
+                data["prod_desc"],
+                data["prod_price"],
+                data["prod_photo"],
                 stock,
             ),
         )
 
-    for key in [
+    for key in (
         "shop_id",
         "prod_name",
         "prod_desc",
         "prod_price",
         "prod_photo",
-    ]:
-        d.pop(key, None)
+    ):
+        data.pop(key, None)
 
     await update.message.reply_text(
         "تمت إضافة المنتج بنجاح ✅\n"
@@ -890,81 +951,9 @@ async def product_stock(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
-# =========================
-# عرض المتجر للزبائن
-# =========================
-
-async def show_shop(update: Update, shop_id: int):
-    shop = get_shop(shop_id)
-    message = update.effective_message
-
-    if not shop:
-        await message.reply_text(
-            "عذراً، هذا المتجر غير متاح حالياً."
-        )
-        return
-
-    with db_conn() as con:
-        products = con.execute(
-            """
-            SELECT id,name,description,price,photo_file_id,stock
-            FROM products
-            WHERE shop_id=? AND active=1
-            ORDER BY id DESC
-            """,
-            (shop_id,),
-        ).fetchall()
-
-    await message.reply_text(
-        f"🛍️ {shop['name']}\n"
-        f"{shop['description'] or 'مرحباً بكم في متجرنا'}"
-    )
-
-    if not products:
-        await message.reply_text(
-            "لا توجد منتجات معروضة حالياً."
-        )
-        return
-
-    for p in products:
-        stock_text = (
-            f"المتوفر: {p['stock']}"
-            if p["stock"] > 0
-            else "متوفر حسب تأكيد المتجر"
-        )
-
-        caption = (
-            f"{p['name']}\n"
-            f"{p['description']}\n"
-            f"السعر: {money(p['price'])}\n"
-            f"{stock_text}"
-        )
-
-        kb = InlineKeyboardMarkup(
-            [[
-                InlineKeyboardButton(
-                    "🛒 اطلب هذا المنتج",
-                    callback_data=f"buy:{p['id']}",
-                )
-            ]]
-        )
-
-        if p["photo_file_id"]:
-            await message.reply_photo(
-                p["photo_file_id"],
-                caption=caption[:1024],
-                reply_markup=kb,
-            )
-        else:
-            await message.reply_text(
-                caption,
-                reply_markup=kb,
-            )
-
-
-# =========================
-# طلبات الزبائن
-# =========================
+# ==========================================
+# شراء المنتجات وطلبات الزبائن
+# ==========================================
 
 async def buy_product(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -973,9 +962,9 @@ async def buy_product(update: Update, context: ContextTypes.DEFAULT_TYPE):
     product_id = int(q.data.split(":")[1])
 
     with db_conn() as con:
-        p = con.execute(
+        product = con.execute(
             """
-            SELECT p.*,s.name AS shop_name
+            SELECT p.*, s.name AS shop_name
             FROM products p
             JOIN shops s ON s.id=p.shop_id
             WHERE p.id=? AND p.active=1 AND s.active=1
@@ -983,155 +972,159 @@ async def buy_product(update: Update, context: ContextTypes.DEFAULT_TYPE):
             (product_id,),
         ).fetchone()
 
-    if not p:
-        await q.message.reply_text(
-            "هذا المنتج لم يعد متاحاً."
-        )
+    if not product:
+        await q.message.reply_text("هذا المنتج لم يعد متاحاً.")
         return ConversationHandler.END
 
     context.user_data["buy"] = {
-        "product_id": p["id"],
-        "shop_id": p["shop_id"],
-        "price": str(p["price"]),
-        "name": p["name"],
+        "product_id": product["id"],
+        "shop_id": product["shop_id"],
+        "price": str(product["price"]),
+        "name": product["name"],
     }
 
     await q.message.reply_text(
-        f"طلب: {p['name']}\n"
-        f"السعر: {money(p['price'])}\n"
-        "أرسل الكمية:"
+        f"المنتج: {product['name']}\n"
+        f"السعر: {money(product['price'])}\n\n"
+        "أرسل الكمية المطلوبة:"
     )
 
-    return CHECKOUT_NAME
+    return CHECKOUT_QUANTITY
 
 
 async def checkout_quantity(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
-        qty = int(update.message.text.strip())
+        quantity = int(update.message.text.strip())
 
-        if qty < 1 or qty > 100:
+        if quantity < 1 or quantity > 100:
             raise ValueError
 
     except ValueError:
-        await update.message.reply_text(
-            "أرسل كمية من 1 إلى 100:"
-        )
-        return CHECKOUT_NAME
+        await update.message.reply_text("أرسل كمية من 1 إلى 100:")
+        return CHECKOUT_QUANTITY
 
-    context.user_data["buy"]["qty"] = qty
+    context.user_data["buy"]["qty"] = quantity
 
-    await update.message.reply_text(
-        "أرسل اسمك الكامل:"
-    )
-
-    return CHECKOUT_PHONE
+    await update.message.reply_text("أرسل اسمك الكامل:")
+    return CHECKOUT_CUSTOMER
 
 
 async def checkout_customer_name(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
-    context.user_data["buy"]["customer_name"] = (
-        update.message.text.strip()[:100]
-    )
+    name = update.message.text.strip()[:100]
+
+    if len(name) < 2:
+        await update.message.reply_text("أرسل الاسم بشكل صحيح:")
+        return CHECKOUT_CUSTOMER
+
+    context.user_data["buy"]["customer_name"] = name
+
+    await update.message.reply_text("أرسل رقم هاتف للتواصل:")
+    return CHECKOUT_PHONE
+
+
+async def checkout_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    phone = update.message.text.strip()[:40]
+
+    if len(phone) < 5:
+        await update.message.reply_text("رقم الهاتف غير واضح. أعد إرساله:")
+        return CHECKOUT_PHONE
+
+    context.user_data["buy"]["phone"] = phone
 
     await update.message.reply_text(
-        "أرسل رقم هاتف للتواصل:"
+        "أرسل عنوان التوصيل أو اكتب: استلام من المتجر"
     )
 
     return CHECKOUT_ADDRESS
 
 
-async def checkout_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data["buy"]["phone"] = (
-        update.message.text.strip()[:40]
-    )
-
-    await update.message.reply_text(
-        "أرسل عنوان التوصيل أو اكتب (استلام من المتجر):"
-    )
-
-    return CHECKOUT_ADDRESS + 1
-
-
 async def checkout_address(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data.pop("buy", None)
+    data = context.user_data.pop("buy", None)
 
-    if not d:
+    if not data:
         await update.message.reply_text(
             "انتهت جلسة الطلب. حاول مرة أخرى."
         )
         return ConversationHandler.END
 
     address = update.message.text.strip()[:300]
-    total = Decimal(d["price"]) * d["qty"]
+    total = Decimal(data["price"]) * data["qty"]
 
     with db_conn() as con:
+        # التأكد من أن المنتج والمتجر ما زالا متاحين
+        product = con.execute(
+            """
+            SELECT p.id, p.active, s.owner_id
+            FROM products p
+            JOIN shops s ON s.id=p.shop_id
+            WHERE p.id=? AND p.shop_id=?
+              AND p.active=1 AND s.active=1
+            """,
+            (data["product_id"], data["shop_id"]),
+        ).fetchone()
+
+        if not product:
+            await update.message.reply_text(
+                "عذراً، المنتج لم يعد متاحاً."
+            )
+            return ConversationHandler.END
+
         cur = con.execute(
             """
             INSERT INTO orders
             (
-                shop_id,
-                product_id,
-                customer_id,
-                customer_name,
-                phone,
-                address,
-                quantity,
-                unit_price,
-                total,
-                status
+                shop_id, product_id, customer_id,
+                customer_name, phone, address,
+                quantity, unit_price, total, status
             )
-            VALUES(?,?,?,?,?,?,?,?,?,'new')
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'new')
             """,
             (
-                d["shop_id"],
-                d["product_id"],
+                data["shop_id"],
+                data["product_id"],
                 update.effective_user.id,
-                d["customer_name"],
-                d["phone"],
+                data["customer_name"],
+                data["phone"],
                 address,
-                d["qty"],
-                d["price"],
+                data["qty"],
+                data["price"],
                 str(total),
             ),
         )
 
         order_id = cur.lastrowid
-
-        owner = con.execute(
-            "SELECT owner_id FROM shops WHERE id=?",
-            (d["shop_id"],),
-        ).fetchone()
+        owner_id = product["owner_id"]
 
     await update.message.reply_text(
-        f"تم إرسال طلبك بنجاح ✅\n"
+        "تم إرسال طلبك بنجاح ✅\n\n"
         f"رقم الطلب: #{order_id}\n"
         f"الإجمالي: {money(total)}\n"
         "سيتواصل معك المتجر لتأكيد الطلب."
     )
 
-    if owner:
-        try:
-            await context.bot.send_message(
-                owner["owner_id"],
-                f"🔔 طلب جديد #{order_id}\n"
-                f"المنتج: {d['name']}\n"
-                f"الكمية: {d['qty']}\n"
-                f"الزبون: {d['customer_name']}\n"
-                f"الهاتف: {d['phone']}\n"
-                f"العنوان: {address}\n"
-                f"الإجمالي: {money(total)}",
-            )
-        except Exception:
-            log.exception("Could not notify shop owner")
+    try:
+        await context.bot.send_message(
+            owner_id,
+            f"🔔 طلب جديد #{order_id}\n"
+            f"المنتج: {data['name']}\n"
+            f"الكمية: {data['qty']}\n"
+            f"الزبون: {data['customer_name']}\n"
+            f"الهاتف: {data['phone']}\n"
+            f"العنوان: {address}\n"
+            f"الإجمالي: {money(total)}",
+        )
+    except Exception:
+        log.exception("Could not notify shop owner")
 
     return ConversationHandler.END
 
 
-# =========================
+# ==========================================
 # تحديث حالة الطلب
-# =========================
+# ==========================================
 
 async def order_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
@@ -1143,13 +1136,13 @@ async def order_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    _, status, order_id_s = q.data.split(":")
-    order_id = int(order_id_s)
+    _, status, order_id_text = q.data.split(":")
+    order_id = int(order_id_text)
 
     shop = merchant_shop(q.from_user.id)
 
     if not shop:
-        await q.message.reply_text("غير مصرح.")
+        await q.message.reply_text("لا يوجد متجر مرتبط بحسابك.")
         return
 
     with db_conn() as con:
@@ -1182,40 +1175,43 @@ async def order_status(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"تحديث طلبك #{order_id}: {status}",
             )
         except Exception:
-            pass
-
+            log.exception("Could not notify customer")
     else:
-        await q.message.reply_text(
-            "لم يتم العثور على الطلب."
-        )
+        await q.message.reply_text("لم يتم العثور على الطلب.")
 
 
-# =========================
+# ==========================================
 # الإلغاء والمساعدة
-# =========================
+# ==========================================
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.clear()
+    for key in (
+        "new_shop_name",
+        "shop_id",
+        "prod_name",
+        "prod_desc",
+        "prod_price",
+        "prod_photo",
+        "buy",
+    ):
+        context.user_data.pop(key, None)
 
-    await update.message.reply_text(
-        "تم إلغاء العملية."
-    )
-
+    await update.message.reply_text("تم إلغاء العملية.")
     return ConversationHandler.END
 
 
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "أوامر رزقي:\n\n"
-        "/start — البداية أو فتح متجر\n"
-        "/activate CODE — تفعيل كود الاشتراك\n"
+        "/start — البداية وفتح متجر\n"
+        "/activate CODE — تفعيل الاشتراك\n"
         "/register — إنشاء متجر\n"
         "/panel — لوحة التاجر\n"
         "/myid — معرفة رقم حسابك\n"
         "/help — المساعدة\n"
         "/cancel — إلغاء العملية\n\n"
-        "أوامر إدارة رزقي:\n"
-        "/newcode — إصدار كود اشتراك\n"
+        "أوامر الإدارة:\n"
+        "/newcode — إصدار كود\n"
         "/codes — عرض الأكواد\n"
         "/merchants — عرض التجار\n"
         "/revoke ID — إلغاء اشتراك تاجر"
@@ -1223,25 +1219,25 @@ async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
-    log.exception(
-        "Unhandled exception",
+    log.error(
+        "Unhandled exception while processing update",
         exc_info=context.error,
     )
 
 
-# =========================
+# ==========================================
 # تشغيل البوت
-# =========================
+# ==========================================
 
 def main():
     if not TOKEN:
         raise RuntimeError(
-            "ضع TELEGRAM_BOT_TOKEN في متغيرات البيئة."
+            "TELEGRAM_BOT_TOKEN غير مضبوط في متغيرات البيئة."
         )
 
     if ADMIN_ID is None:
         log.warning(
-            "ADMIN_ID غير مضبوط. أوامر إدارة رزقي لن تعمل."
+            "ADMIN_ID غير مضبوط. أوامر الإدارة لن تعمل."
         )
 
     init_db()
@@ -1325,25 +1321,25 @@ def main():
             )
         ],
         states={
-            CHECKOUT_NAME: [
+            CHECKOUT_QUANTITY: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     checkout_quantity,
                 )
             ],
-            CHECKOUT_PHONE: [
+            CHECKOUT_CUSTOMER: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     checkout_customer_name,
                 )
             ],
-            CHECKOUT_ADDRESS: [
+            CHECKOUT_PHONE: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     checkout_phone,
                 )
             ],
-            CHECKOUT_ADDRESS + 1: [
+            CHECKOUT_ADDRESS: [
                 MessageHandler(
                     filters.TEXT & ~filters.COMMAND,
                     checkout_address,
@@ -1369,7 +1365,7 @@ def main():
     app.add_handler(CommandHandler("merchants", merchants))
     app.add_handler(CommandHandler("revoke", revoke))
 
-    # أزرار إنشاء الأكواد
+    # اختيار مدة الكود
     app.add_handler(
         CallbackQueryHandler(
             create_subscription_code,
@@ -1382,7 +1378,7 @@ def main():
     app.add_handler(product_conv)
     app.add_handler(checkout_conv)
 
-    # أزرار لوحة التحكم والطلبات
+    # أزرار لوحة التحكم
     app.add_handler(
         CallbackQueryHandler(
             panel_action,
@@ -1390,6 +1386,7 @@ def main():
         )
     )
 
+    # أزرار الطلبات
     app.add_handler(
         CallbackQueryHandler(
             order_status,
