@@ -49,7 +49,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         "أهلاً بك في رزقي 🛍️\n\n"
         "منصة لإدارة المتاجر والطلبات عبر تيليجرام.\n\n"
-        "إذا كنت صاحب متجر، استخدم /register لإنشاء متجرك.\n"
+        "إنشاء المتاجر متاح فقط بدعوة من إدارة رزقي.\n"
         "إذا كنت زبوناً، افتح رابط المتجر الذي أرسله لك صاحبه."
     )
     await update.message.reply_text(text)
@@ -116,7 +116,7 @@ async def shop_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     shop = merchant_shop(update.effective_user.id)
     if not shop:
-        await update.message.reply_text("ليس لديك متجر بعد. استخدم /register")
+        await update.message.reply_text("ليس لديك متجر مرتبط بهذا الحساب. إنشاء المتاجر متاح بالدعوة فقط.")
         return
     keyboard = [
         [InlineKeyboardButton("➕ إضافة منتج", callback_data="p:add")],
