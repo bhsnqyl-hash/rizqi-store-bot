@@ -5,11 +5,13 @@ from contextlib import contextmanager
 
 DB_PATH = os.getenv("SQLITE_PATH", "rizqi.sqlite3")
 
+
 @contextmanager
 def db_conn():
     con = sqlite3.connect(DB_PATH, timeout=30)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
+
     try:
         yield con
         con.commit()
@@ -18,6 +20,7 @@ def db_conn():
         raise
     finally:
         con.close()
+
 
 def init_db():
     with db_conn() as con:
@@ -73,7 +76,23 @@ def init_db():
             expires_at TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'active'
         );
+        """)
 
+        # إضافة مدة الاشتراك إذا لم يكن العمود موجوداً
+        columns = {
+            row["name"]
+            for row in con.execute(
+                "PRAGMA table_info(subscription_codes)"
+            ).fetchall()
+        }
+
+        if "duration_days" not in columns:
+            con.execute("""
+                ALTER TABLE subscription_codes
+                ADD COLUMN duration_days INTEGER NOT NULL DEFAULT 30
+            """)
+
+        con.executescript("""
         CREATE INDEX IF NOT EXISTS idx_products_shop
         ON products(shop_id, active);
 
