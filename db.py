@@ -1,3 +1,4 @@
+
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ def init_db():
             active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
         CREATE TABLE IF NOT EXISTS products (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             shop_id INTEGER NOT NULL REFERENCES shops(id),
@@ -40,6 +42,7 @@ def init_db():
             active INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
         CREATE TABLE IF NOT EXISTS orders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             shop_id INTEGER NOT NULL REFERENCES shops(id),
@@ -54,6 +57,32 @@ def init_db():
             status TEXT NOT NULL DEFAULT 'new',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX IF NOT EXISTS idx_products_shop ON products(shop_id, active);
-        CREATE INDEX IF NOT EXISTS idx_orders_shop ON orders(shop_id, id);
+
+        CREATE TABLE IF NOT EXISTS subscription_codes (
+            code TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            used_by INTEGER,
+            used_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS merchant_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_id INTEGER NOT NULL,
+            code TEXT NOT NULL UNIQUE,
+            started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            expires_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_products_shop
+        ON products(shop_id, active);
+
+        CREATE INDEX IF NOT EXISTS idx_orders_shop
+        ON orders(shop_id, id);
+
+        CREATE INDEX IF NOT EXISTS idx_subscriptions_owner
+        ON merchant_subscriptions(owner_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_codes_used
+        ON subscription_codes(used_by);
         """)
